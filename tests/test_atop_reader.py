@@ -46,14 +46,17 @@ def _raw_file(version=(2, 12), corrupt_process=False, endian="<"):
     for key, value in values.items():
         _put(layout, task, *key, value, endian=endian)
 
-    scomp = zlib.compress(b"ignored system block")
+    scomp = zlib.compress(bytes(atop_reader._SYSTEM_LAYOUTS[version].size))
     pcomp = b"not zlib" if corrupt_process else zlib.compress(task)
     header = bytearray(atop_reader.RAW_HEADER_SIZE)
     struct.pack_into(endian + "I", header, 0, atop_reader.MAGIC)
     struct.pack_into(endian + "H", header, 4, 0x8000 | version[0] << 8 | version[1])
     struct.pack_into(endian + "H", header, 10, atop_reader.RAW_HEADER_SIZE)
     struct.pack_into(endian + "H", header, 12, atop_reader.RAW_RECORD_SIZE)
+    struct.pack_into(endian + "I", header, 28, atop_reader._SYSTEM_LAYOUTS[version].size)
     struct.pack_into(endian + "I", header, 32, layout.size)
+    if version >= (2, 11):
+        struct.pack_into(endian + "i", header, 456, 432)
 
     record = bytearray(atop_reader.RAW_RECORD_SIZE)
     struct.pack_into(endian + "q", record, 0, 1_700_000_000)
@@ -118,7 +121,10 @@ class AtopReaderTest(unittest.TestCase):
             with self.subTest(version=minor):
                 path = self.write_raw(_raw_file((2, minor)))
                 with atop_reader.AtopReader(path) as reader:
-                    self.assertEqual(next(next(reader.samples()).tasks()).pid, 42)
+                    sample = next(reader.samples())
+                    self.assertEqual(next(sample.tasks()).pid, 42)
+                    self.assertEqual(sample.system().cpu.nrcpu, 0)
+                    self.assertEqual(list(sample.cgroups()), [])
 
     def test_reads_big_endian_64_bit_file(self):
         path = self.write_raw(_raw_file(endian=">"))
@@ -199,6 +205,51 @@ class AtopReaderTest(unittest.TestCase):
         with self.assertRaises(atop_reader.UnsupportedFormatError):
             with atop_reader.AtopReader(path):
                 pass
+
+    def test_cgroups_is_empty_when_block_is_absent(self):
+        path = self.write_raw(_raw_file((2, 4)))
+        with atop_reader.AtopReader(path) as reader:
+            sample = next(reader.samples())
+            self.assertEqual(list(sample.cgroups()), [])
+
+    def test_real_file_exposes_system_and_cgroups(self):
+        path = os.path.join(os.path.dirname(__file__), "..", "..", "atop_20260604")
+        if not os.path.exists(path):
+            self.skipTest("real atop fixture is not available")
+
+        with atop_reader.AtopReader(path) as reader:
+            sample = next(reader.samples())
+            system = sample.system()
+            cgroups = list(sample.cgroups())
+
+            self.assertGreater(system.cpu.nrcpu, 0)
+            self.assertGreaterEqual(system.cpu.all.utime, 0)
+            self.assertGreater(system.mem.physmem, 0)
+            self.assertEqual(len(list(system.cpus())), system.cpu.nrcpu)
+            self.assertGreater(len(list(system.disks())), 0)
+            self.assertGreater(len(list(system.interfaces())), 0)
+            self.assertEqual(len(cgroups), sample.ncgroups)
+            self.assertEqual(sum(len(cgroup.pids) for cgroup in cgroups),
+                             sample.ncgpids)
+            self.assertTrue(all(cgroup.name is not None for cgroup in cgroups))
+
+    def test_advancing_releases_all_decompressed_blocks(self):
+        path = os.path.join(os.path.dirname(__file__), "..", "..", "atop_20260604")
+        if not os.path.exists(path):
+            self.skipTest("real atop fixture is not available")
+        with atop_reader.AtopReader(path) as reader:
+            samples = reader.samples()
+            sample = next(samples)
+            system = sample.system()
+            cgroup = next(sample.cgroups())
+            next(samples)
+            self.assertIsNone(sample._system_data)
+            self.assertIsNone(sample._cgroup_data)
+            self.assertIsNone(sample._pid_data)
+            with self.assertRaises(atop_reader.InvalidatedError):
+                _ = system.mem.physmem
+            with self.assertRaises(atop_reader.InvalidatedError):
+                _ = cgroup.name
 
 
 if __name__ == "__main__":

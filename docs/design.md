@@ -1,4 +1,4 @@
-# Pure-Python atop Process Reader Design
+# Pure-Python atop Raw Reader Design
 
 ## Goal
 
@@ -16,10 +16,11 @@ process sample must be inspected from multiple perspectives.
 
 - Use only the Python standard library.
 - Support raw files produced by atop versions 2.4 through 2.12.
-- Read files on the same architecture on which they were produced.
+- Decode explicit Linux 64-bit layouts independently of the local Python host
+  architecture.
 - Read every task stored in the process block, without filtering processes,
   threads, exited tasks, or inactive tasks.
-- Ignore system and cgroup data except for locating the process block.
+- Expose commonly useful system, process, cgroup, and cgroup PID data.
 - Expose an iterator API only. No CLI output or serialization is included.
 
 Files from unsupported versions, incompatible architectures, and incomplete or
@@ -33,7 +34,7 @@ raw record size, and process structure size.
 
 `samples()` walks the file sequentially. For every raw record it calculates the
 locations of the compressed system, process, cgroup, and cgroup PID blocks.
-Only the compressed process block is decompressed.
+Blocks are decompressed independently and lazily when their API is used.
 
 The mapping avoids Python read calls and makes skipping unwanted blocks cheap.
 It does not avoid zlib decompression, which remains the main unavoidable cost.
@@ -69,6 +70,13 @@ task counts.
 `Sample.tasks()` lazily decompresses its process block on first use. Repeated
 calls iterate over the same decompressed bytes without decompressing again.
 
+`Sample.system()` exposes scalar system views and iterators for CPUs, disks,
+interfaces, NUMA nodes, NFS mounts, containers, GPUs, InfiniBand ports, and
+LLCs.
+
+`Sample.cgroups()` exposes cgroup metrics and PID lists for atop 2.11 and newer.
+It returns an empty iterator when cgroup data is unavailable.
+
 `Task` is a lightweight view over one `tstat` entry. It exposes normalized
 grouped views:
 
@@ -100,11 +108,10 @@ removing trailing NUL bytes.
 ## Lifetime And Memory
 
 Only one `Sample` may be active at a time. Advancing the samples iterator
-invalidates the previous sample and all task views obtained from it.
+invalidates the previous sample and all views obtained from it.
 
-The current sample retains one decompressed process block. Repeated task
-iterations reuse that block. Advancing releases it, keeping memory use bounded
-by the largest selected process sample rather than the entire file.
+The current sample retains only blocks requested by the consumer. Repeated
+iterations reuse those blocks. Advancing releases all decompressed blocks.
 
 Using an invalidated sample or task raises a descriptive exception.
 
@@ -115,9 +122,9 @@ The reader validates:
 - atop magic number;
 - supported version range;
 - expected raw header and raw record sizes;
-- expected `tstatlen` for the selected layout;
+- expected `sstatlen` and `tstatlen` for the selected layouts;
 - complete raw records and compressed blocks;
-- decompressed process size equals `tstatlen * ndeviat`.
+- decompressed system, process, cgroup, and PID-list sizes.
 
 Malformed zlib data and invalid file boundaries are reported as reader-specific
 exceptions with the sample offset.

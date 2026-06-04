@@ -1,11 +1,9 @@
 # atop_reader
 
-Small, dependency-free Python reader for process data stored in atop raw files.
+Small, dependency-free Python reader for atop raw files.
 
-It reads the raw file directly, skips system and cgroup blocks, and decompresses
-each process block only once. The same task data can then be inspected in CPU,
-memory, disk, network, GPU, and generic process views without invoking
-`atop -R` repeatedly.
+It reads raw files directly and lazily decompresses system, process, and cgroup
+blocks. Each block is decompressed at most once per sample.
 
 ## Supported Formats
 
@@ -34,6 +32,12 @@ with AtopReader("/var/log/atop/atop_20260604") as reader:
                 task.mem.rmem,
                 task.dsk.rsz,
             )
+
+        system = sample.system()
+        print(system.cpu.nrcpu, system.mem.physmem)
+
+        for cgroup in sample.cgroups():
+            print(cgroup.name, cgroup.cpu.utime, cgroup.pids)
 ```
 
 Every task stored by atop is returned. Consumers can filter processes, threads,
@@ -55,8 +59,8 @@ top_mem = sorted(sample.tasks(), key=lambda task: task.mem.rmem, reverse=True)
 top_disk = sorted(sample.tasks(), key=lambda task: task.dsk.rsz, reverse=True)
 ```
 
-Only one sample remains active. Advancing `reader.samples()` invalidates task
-views from the previous sample and releases its decompressed process block.
+Only one sample remains active. Advancing `reader.samples()` invalidates all
+views from the previous sample and releases all decompressed blocks.
 
 ## Available Views
 
@@ -85,6 +89,57 @@ task.wasinactive
 ```
 
 Fields absent from an older atop version return `None`.
+
+## System Data
+
+`sample.system()` exposes scalar views and iterators over actual entries:
+
+```python
+system = sample.system()
+
+system.cpu.nrcpu
+system.cpu.all.utime
+system.mem.physmem
+system.nfs_server.rpccnt
+system.nfs_client.rpccnt
+system.psi.cpusome_total
+
+system.cpus()
+system.disks()
+system.md_devices()
+system.logical_volumes()
+system.interfaces()
+system.memory_numa()
+system.cpu_numa()
+system.nfs_mounts()
+system.containers()
+system.gpus()
+system.infiniband_ports()
+system.llcs()
+```
+
+Collections unavailable in an older atop version are empty.
+
+## Cgroups
+
+For atop 2.11 and newer, `sample.cgroups()` exposes cgroup metrics and PID
+lists:
+
+```python
+for cgroup in sample.cgroups():
+    print(
+        cgroup.name,
+        cgroup.gen.parentseq,
+        cgroup.conf.cpuweight,
+        cgroup.cpu.utime,
+        cgroup.mem.current,
+        cgroup.dsk.rbytes,
+        cgroup.pids,
+    )
+```
+
+For files or samples without cgroup data, `sample.cgroups()` returns an empty
+iterator and does not raise an error.
 
 ## Inline SSH Usage
 
